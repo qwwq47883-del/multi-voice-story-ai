@@ -66,13 +66,27 @@ const defaults=[
 {name:"চতুর্থ চরিত্র",id:""}
 ];
 
-let voices=JSON.parse(localStorage.getItem("mvsa_voices")||"null")||defaults;
+let voices;
+try{
+voices=JSON.parse(localStorage.getItem("mvsa_voices")||"null")||defaults;
+}catch(e){
+voices=defaults;
+}
+
 let dialogues=[];
 
 function safe(s){
 return String(s||"").replace(/[&<>"']/g,c=>({
 "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"
 }[c]));
+}
+
+function normalizeName(name){
+return String(name||"")
+.normalize("NFC")
+.replace(/[\u200B-\u200D\uFEFF]/g,"")
+.trim()
+.replace(/\s+/g," ");
 }
 
 function renderSlots(){
@@ -97,6 +111,7 @@ async function parseStory(){
 saveVoices();
 
 const story=document.getElementById("story").value;
+
 if(!story.trim()){
 alert("আগে গল্প লিখুন।");
 return;
@@ -110,7 +125,10 @@ body:JSON.stringify({story})
 });
 
 const data=await response.json();
-if(!response.ok)throw Error(data.detail||"গল্প পড়া যায়নি");
+
+if(!response.ok){
+throw Error(data.detail||"গল্প পড়া যায়নি");
+}
 
 dialogues=data.dialogues;
 renderDialogues();
@@ -145,11 +163,22 @@ async function generateAudio(){
 saveVoices();
 
 const map={};
+
 voices.forEach(v=>{
-if(v.name && v.id)map[v.name]={voice_id:v.id};
+const name=normalizeName(v.name);
+const id=String(v.id||"").trim();
+
+if(name&&id){
+map[name]={voice_id:id};
+}
 });
 
-for(const d of dialogues){
+const fixedDialogues=dialogues.map(d=>({
+...d,
+speaker:normalizeName(d.speaker)
+}));
+
+for(const d of fixedDialogues){
 if(!map[d.speaker]){
 document.getElementById("status").textContent=
 d.speaker+" চরিত্রের Voice ID দেওয়া হয়নি।";
@@ -163,11 +192,17 @@ try{
 const response=await fetch("/api/generate",{
 method:"POST",
 headers:{"Content-Type":"application/json"},
-body:JSON.stringify({dialogues,voices:map})
+body:JSON.stringify({
+dialogues:fixedDialogues,
+voices:map
+})
 });
 
 const data=await response.json();
-if(!response.ok)throw Error(data.detail||"অডিও তৈরি করা যায়নি");
+
+if(!response.ok){
+throw Error(data.detail||"অডিও তৈরি করা যায়নি");
+}
 
 document.getElementById("status").textContent=
 "সম্পন্ন! "+data.dialogue_count+"টি সংলাপ যুক্ত হয়েছে।";
@@ -175,6 +210,7 @@ document.getElementById("status").textContent=
 const player=document.getElementById("player");
 player.src=data.audio_url+"?t="+Date.now();
 player.classList.remove("hidden");
+
 document.getElementById("download").classList.remove("hidden");
 
 }catch(e){
