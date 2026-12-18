@@ -1,3 +1,4 @@
+
 <!DOCTYPE html>
 <html lang="bn">
 <head>
@@ -76,6 +77,8 @@ voices[3].name="বন্ধু";
 
 let dialogues=[];
 
+const canonicalNames=["ইয়ামিন","ফয়সাল","শারমিন","বন্ধু"];
+
 const emotions=[
 ["normal","স্বাভাবিক"],
 ["happy","আনন্দিত"],
@@ -120,6 +123,7 @@ voices=voices.map((v,i)=>({
 name:i===3?"বন্ধু":normalizeName(document.getElementById("name"+i).value),
 id:document.getElementById("id"+i).value.trim()
 }));
+voices[3].name="বন্ধু";
 localStorage.setItem("mvsa_voices",JSON.stringify(voices));
 document.getElementById("saveStatus").textContent="চারটি কণ্ঠ সংরক্ষণ হয়েছে।";
 }
@@ -160,15 +164,21 @@ ${emotions.map(([value,label])=>
 async function generateAudio(){
 saveVoices();
 
+/* প্রতিটি ঘরের Voice ID নির্দিষ্ট চরিত্রের নামে পাঠানো হবে */
 const map={};
-voices.forEach(v=>{
-const name=normalizeName(v.name);
+
+voices.forEach((v,i)=>{
 const id=String(v.id||"").trim();
-if(name&&id) map[name]={voice_id:id};
+const name=canonicalNames[i];
+
+if(id){
+map[name]={voice_id:id};
+}
 });
 
 const fixedDialogues=dialogues.map(d=>({
-...d,speaker:normalizeName(d.speaker)
+...d,
+speaker:normalizeName(d.speaker)
 }));
 
 for(const d of fixedDialogues){
@@ -187,6 +197,7 @@ method:"POST",
 headers:{"Content-Type":"application/json"},
 body:JSON.stringify({dialogues:fixedDialogues,voices:map})
 });
+
 const data=await response.json();
 if(!response.ok) throw Error(data.detail||"অডিও তৈরি করা যায়নি");
 
@@ -197,6 +208,7 @@ const player=document.getElementById("player");
 player.src=data.audio_url+"?t="+Date.now();
 player.classList.remove("hidden");
 document.getElementById("download").classList.remove("hidden");
+
 }catch(e){
 document.getElementById("status").textContent="সমস্যা: "+e.message;
 }
