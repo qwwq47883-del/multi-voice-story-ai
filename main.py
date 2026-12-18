@@ -1,6 +1,7 @@
 import os
 import re
 import io
+import unicodedata
 from pathlib import Path
 
 import requests
@@ -31,25 +32,46 @@ class GenerateRequest(BaseModel):
 
 
 def normalize_name(name):
-    return re.sub(
-        r"\s+", " ",
-        str(name or "").replace("\u200b", "").strip()
-    )
+    name = unicodedata.normalize("NFC", str(name or ""))
+    name = name.replace("\u200b", "").replace("\ufeff", "")
+    name = name.strip().lower()
+    name = re.sub(r"\s+", " ", name)
+    return name
+
+
+ALIASES = {
+    "ইয়ামিন": [
+        "ইয়ামিন", "ইয়ামিন", "ইয়ামীন",
+        "ইয়ামীন", "ইমিন", "yamin", "yameen"
+    ],
+    "ফয়সাল": [
+        "ফয়সাল", "ফয়সাল", "ফয়সল",
+        "ফয়সাল মামা", "ফয়সাল মামা",
+        "faisal", "foysal"
+    ],
+    "শারমিন": [
+        "শারমিন", "শর্মিন", "সারমিন", "sharmin"
+    ],
+    "বন্ধু": [
+        "বন্ধু", "বর্ণনাকারী", "কথক",
+        "narrator"
+    ]
+}
+
+ALIAS_MAP = {}
+
+for canonical, names in ALIASES.items():
+    for name in names:
+        ALIAS_MAP[normalize_name(name)] = canonical
 
 
 def fix_speaker(name):
-    name = normalize_name(name)
+    normalized = normalize_name(name)
 
-    if name in ["ইয়ামিন", "ইয়ামিন", "Yamin", "YAMIN"]:
-        return "ইয়ামিন"
+    if normalized in ALIAS_MAP:
+        return ALIAS_MAP[normalized]
 
-    if name in ["ফয়সাল", "ফয়সাল", "ফয়সাল মামা", "ফয়সাল মামা", "Faisal"]:
-        return "ফয়সাল"
-
-    if name in ["শারমিন", "Sharmin"]:
-        return "শারমিন"
-
-    return "বন্ধু"
+    return None
 
 
 def detect_emotion(text):
@@ -117,7 +139,16 @@ def parse_story(payload: dict):
         match = re.match(r"^([^:：]{1,40})[:：]\s*(.+)$", raw)
 
         if match:
-            speaker = fix_speaker(match.group(1))
+            original_speaker = match.group(1).strip()
+            speaker = fix_speaker(original_speaker)
+
+            if speaker is None:
+                raise HTTPException(
+                    400,
+                    f"অচেনা চরিত্রের নাম: {original_speaker}। "
+                    "চরিত্রের নাম ঠিক করে লিখুন।"
+                )
+
             text = match.group(2).strip()
 
             lines.append({
@@ -152,9 +183,16 @@ def generate(req: GenerateRequest):
 
     for idx, dialogue in enumerate(req.dialogues, start=1):
         speaker = fix_speaker(dialogue.speaker)
+
+        if speaker is None:
+            raise HTTPException(
+                400,
+                f"অচেনা চরিত্রের নাম: {dialogue.speaker}"
+            )
+
         voice = req.voices.get(speaker)
 
-        if not voice or not voice.get("voice_id"):
+        if not voice or not str(voice.get("voice_id", "")).strip():
             raise HTTPException(
                 400,
                 f"{speaker} চরিত্রের Voice ID সেট করা নেই।"
@@ -162,6 +200,9 @@ def generate(req: GenerateRequest):
 
         emotion = dialogue.emotion or "normal"
         text = emotion_tag(emotion) + dialogue.text.strip()
+
+        if not text.strip():
+            continue
 
         try:
             response = requests.post(
@@ -173,7 +214,7 @@ def generate(req: GenerateRequest):
                 },
                 json={
                     "text": text,
-                    "reference_id": voice["voice_id"],
+                    "reference_id": voice["voice_id"].strip(),
                     "format": "mp3",
                 },
                 timeout=180
@@ -186,20 +227,24 @@ def generate(req: GenerateRequest):
                     + response.text[:500]
                 )
 
-            clips.append(
-                AudioSegment.from_file(
-                    io.BytesIO(response.content),
-                    format="mp3"
-                )
+            clip = AudioSegment.from_file(
+                io.BytesIO(response.content),
+                format="mp3"
             )
+
+            clips.append(clip)
 
         except HTTPException:
             raise
+
         except Exception as e:
             raise HTTPException(
                 502,
                 f"সংলাপ {idx} তৈরি করা যায়নি: {str(e)}"
             )
+
+    if not clips:
+        raise HTTPException(400, "তৈরি করার মতো কোনো সংলাপ পাওয়া যায়নি।")
 
     final_audio = AudioSegment.empty()
 
