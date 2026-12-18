@@ -1,3 +1,4 @@
+
 import os
 import re
 import io
@@ -34,9 +35,7 @@ class GenerateRequest(BaseModel):
 def normalize_name(name):
     name = unicodedata.normalize("NFC", str(name or ""))
     name = name.replace("\u200b", "").replace("\ufeff", "")
-    name = name.strip().lower()
-    name = re.sub(r"\s+", " ", name)
-    return name
+    return re.sub(r"\s+", " ", name.strip().lower())
 
 
 ALIASES = {
@@ -53,8 +52,7 @@ ALIASES = {
         "শারমিন", "শর্মিন", "সারমিন", "sharmin"
     ],
     "বন্ধু": [
-        "বন্ধু", "বর্ণনাকারী", "কথক",
-        "narrator"
+        "বন্ধু", "বর্ণনাকারী", "কথক", "narrator"
     ]
 }
 
@@ -66,12 +64,77 @@ for canonical, names in ALIASES.items():
 
 
 def fix_speaker(name):
-    normalized = normalize_name(name)
+    return ALIAS_MAP.get(normalize_name(name))
 
-    if normalized in ALIAS_MAP:
-        return ALIAS_MAP[normalized]
 
-    return None
+# প্রতিটি চরিত্রের কথা বলার আলাদা ধরন
+def speaker_direction(speaker):
+
+    directions = {
+        "ইয়ামিন": (
+            "[lively, playful, expressive young character, "
+            "natural conversational Bengali delivery] "
+        ),
+
+        "ফয়সাল": (
+            "[expressive adult male character, humorous, "
+            "animated natural conversational delivery] "
+        ),
+
+        "শারমিন": (
+            "[warm, natural, expressive conversational "
+            "female delivery] "
+        ),
+
+        "বন্ধু": (
+            "[expressive Bengali storyteller, engaging narration, "
+            "natural pacing and pauses] "
+        )
+    }
+
+    return directions.get(
+        speaker,
+        "[natural conversational delivery] "
+    )
+
+
+# আবেগ অনুযায়ী অভিনয়ের নির্দেশনা
+def emotion_tag(emotion):
+
+    tags = {
+        "normal": "[natural and relaxed delivery] ",
+
+        "happy": "[happy, cheerful and smiling voice] ",
+
+        "sad": "[sad, gentle and emotional voice] ",
+
+        "crying": "[crying, emotional and trembling voice] ",
+
+        "laughing": "[laughing naturally with amusement] ",
+
+        "angry": "[angry, frustrated and forceful voice] ",
+
+        "scared": "[frightened, nervous and shaky voice] ",
+
+        "worried": "[worried, concerned and hesitant voice] ",
+
+        "surprised": "[surprised, expressive reaction] ",
+
+        "excited": "[excited, energetic and enthusiastic voice] ",
+
+        "whisper": "[whispering softly and quietly] ",
+
+        "shout": "[shouting loudly with strong emotion] ",
+
+        "soft": "[speaking gently and softly] ",
+
+        "emotional": "[deeply emotional and expressive voice] "
+    }
+
+    return tags.get(
+        normalize_name(emotion),
+        "[natural conversational delivery] "
+    )
 
 
 def detect_emotion(text):
@@ -96,33 +159,16 @@ def detect_emotion(text):
     return "normal"
 
 
-def emotion_tag(emotion):
-    tags = {
-        "normal": "",
-        "angry": "[angry] ",
-        "sad": "[sad] ",
-        "crying": "[crying] ",
-        "happy": "[happy] ",
-        "excited": "[excited] ",
-        "whisper": "[whispering] ",
-        "shout": "[shouting] ",
-        "soft": "[softly] ",
-        "emotional": "[emotional] ",
-        "laughing": "[laughing] ",
-        "scared": "[scared] ",
-        "worried": "[worried] ",
-        "surprised": "[surprised] ",
-    }
-    return tags.get(emotion, "")
-
-
 @app.get("/", response_class=HTMLResponse)
 def home():
-    return (APP_DIR / "static" / "index.html").read_text(encoding="utf-8")
+    return (
+        APP_DIR / "static" / "index.html"
+    ).read_text(encoding="utf-8")
 
 
 @app.post("/api/parse")
 def parse_story(payload: dict):
+
     story = payload.get("story", "")
 
     if not story.strip():
@@ -131,6 +177,7 @@ def parse_story(payload: dict):
     lines = []
 
     for raw in story.splitlines():
+
         raw = raw.strip()
 
         if not raw:
@@ -139,14 +186,14 @@ def parse_story(payload: dict):
         match = re.match(r"^([^:：]{1,40})[:：]\s*(.+)$", raw)
 
         if match:
+
             original_speaker = match.group(1).strip()
             speaker = fix_speaker(original_speaker)
 
             if speaker is None:
                 raise HTTPException(
                     400,
-                    f"অচেনা চরিত্রের নাম: {original_speaker}। "
-                    "চরিত্রের নাম ঠিক করে লিখুন।"
+                    f"অচেনা চরিত্রের নাম: {original_speaker}"
                 )
 
             text = match.group(2).strip()
@@ -165,16 +212,22 @@ def parse_story(payload: dict):
 
     return {
         "dialogues": lines,
-        "speakers": list(dict.fromkeys(x["speaker"] for x in lines))
+        "speakers": list(
+            dict.fromkeys(x["speaker"] for x in lines)
+        )
     }
 
 
 @app.post("/api/generate")
 def generate(req: GenerateRequest):
+
     api_key = os.getenv("FISH_API_KEY")
 
     if not api_key:
-        raise HTTPException(500, "সার্ভারে FISH_API_KEY সেট করা নেই।")
+        raise HTTPException(
+            500,
+            "সার্ভারে FISH_API_KEY সেট করা নেই।"
+        )
 
     if not req.dialogues:
         raise HTTPException(400, "কোনো সংলাপ পাওয়া যায়নি।")
@@ -182,6 +235,7 @@ def generate(req: GenerateRequest):
     clips = []
 
     for idx, dialogue in enumerate(req.dialogues, start=1):
+
         speaker = fix_speaker(dialogue.speaker)
 
         if speaker is None:
@@ -192,35 +246,51 @@ def generate(req: GenerateRequest):
 
         voice = req.voices.get(speaker)
 
-        if not voice or not str(voice.get("voice_id", "")).strip():
+        if not voice or not str(
+            voice.get("voice_id", "")
+        ).strip():
+
             raise HTTPException(
                 400,
                 f"{speaker} চরিত্রের Voice ID সেট করা নেই।"
             )
 
-        emotion = dialogue.emotion or "normal"
-        text = emotion_tag(emotion) + dialogue.text.strip()
+        original_text = dialogue.text.strip()
 
-        if not text.strip():
+        if not original_text:
             continue
 
+        emotion = dialogue.emotion or "normal"
+
+        # চরিত্রের ধরন + আবেগ + আসল বাংলা সংলাপ
+        final_text = (
+            speaker_direction(speaker)
+            + emotion_tag(emotion)
+            + original_text
+        )
+
         try:
+
             response = requests.post(
                 "https://api.fish.audio/v1/tts",
+
                 headers={
                     "Authorization": f"Bearer {api_key}",
                     "Content-Type": "application/json",
                     "model": req.model or "s2.1-pro-free",
                 },
+
                 json={
-                    "text": text,
+                    "text": final_text,
                     "reference_id": voice["voice_id"].strip(),
                     "format": "mp3",
                 },
+
                 timeout=180
             )
 
             if response.status_code != 200:
+
                 raise HTTPException(
                     502,
                     f"Fish Audio ত্রুটি (সংলাপ {idx}): "
@@ -238,24 +308,36 @@ def generate(req: GenerateRequest):
             raise
 
         except Exception as e:
+
             raise HTTPException(
                 502,
                 f"সংলাপ {idx} তৈরি করা যায়নি: {str(e)}"
             )
 
     if not clips:
-        raise HTTPException(400, "তৈরি করার মতো কোনো সংলাপ পাওয়া যায়নি।")
+        raise HTTPException(
+            400,
+            "তৈরি করার মতো কোনো সংলাপ পাওয়া যায়নি।"
+        )
 
     final_audio = AudioSegment.empty()
 
     for i, clip in enumerate(clips):
+
         if i:
-            final_audio += AudioSegment.silent(duration=350)
+            final_audio += AudioSegment.silent(
+                duration=350
+            )
 
         final_audio += clip
 
     out = OUT_DIR / "story_output.mp3"
-    final_audio.export(out, format="mp3", bitrate="192k")
+
+    final_audio.export(
+        out,
+        format="mp3",
+        bitrate="192k"
+    )
 
     return {
         "audio_url": "/api/download",
@@ -265,10 +347,14 @@ def generate(req: GenerateRequest):
 
 @app.get("/api/download")
 def download():
+
     path = OUT_DIR / "story_output.mp3"
 
     if not path.exists():
-        raise HTTPException(404, "এখনো অডিও তৈরি হয়নি।")
+        raise HTTPException(
+            404,
+            "এখনো অডিও তৈরি হয়নি।"
+        )
 
     return FileResponse(
         path,
