@@ -5,6 +5,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Multi Voice Story AI</title>
+
 <style>
 *{box-sizing:border-box}
 body{margin:0;padding:15px;background:#f3f5fa;color:#172033;font-family:Arial,sans-serif}
@@ -15,47 +16,56 @@ h2{font-size:19px}
 p{color:#647084;line-height:1.6}
 textarea,input,select,button{width:100%;padding:12px;margin:6px 0;border:1px solid #ccd4e1;border-radius:9px;font-size:15px}
 textarea{min-height:190px}
-button{background:#155eef;color:white;border:0;font-weight:bold}
+button{background:#155eef;color:white;border:0;font-weight:bold;cursor:pointer}
+button:disabled{opacity:.6}
 .secondary{background:#e9efff;color:#174ea6}
 .voice{display:grid;grid-template-columns:1fr 2fr;gap:8px}
 .line{padding:12px;border:1px solid #e1e6ef;border-radius:10px;margin:10px 0}
 .hidden{display:none}
+.status{padding:10px;border-radius:8px;background:#f1f5f9;margin-top:10px}
+#download{display:inline-block;margin-top:12px;color:#155eef}
 @media(max-width:550px){.voice{grid-template-columns:1fr}}
 </style>
 </head>
+
 <body>
 <main>
+
 <h1>🎙️ Multi Voice Story AI</h1>
-<p>চারটি কণ্ঠে পুরো গল্পের অডিও তৈরি করুন। প্রতিটি চরিত্রের আবেগ অনুযায়ী কণ্ঠ তৈরি হবে।</p>
+<p>চারটি কণ্ঠে পুরো গল্পের অডিও তৈরি করুন। প্রতিটি চরিত্রের সংলাপ ও আবেগ অনুযায়ী কণ্ঠ তৈরি হবে।</p>
 
 <div class="panel">
 <h2>১. চরিত্রের Voice ID</h2>
 <div id="slots"></div>
+
 <button class="secondary" onclick="saveVoices()">কণ্ঠ সংরক্ষণ করুন</button>
-<div id="saveStatus"></div>
+<div id="saveStatus" class="status">Voice ID সংরক্ষণ করুন।</div>
 </div>
 
 <div class="panel">
 <h2>২. পুরো গল্প লিখুন</h2>
+
 <textarea id="story" placeholder="ইয়ামিন: মামা, তুমি কোথায় যাচ্ছো?
 ফয়সাল: বাজারে যাচ্ছি।
 শারমিন: তোমরা কী করছো?
 বন্ধু: হঠাৎ চারদিকে অন্ধকার হয়ে গেল।"></textarea>
-<button onclick="parseStory()">গল্পের সংলাপ সাজাও</button>
+
+<button onclick="parseStory()" id="parseBtn">গল্পের সংলাপ সাজাও</button>
 </div>
 
 <div class="panel hidden" id="dialoguePanel">
 <h2>৩. সংলাপ ও আবেগ</h2>
 <div id="dialogues"></div>
-<button onclick="generateAudio()">সম্পূর্ণ গল্পের অডিও তৈরি করুন</button>
+<button onclick="generateAudio()" id="generateBtn">সম্পূর্ণ গল্পের অডিও তৈরি করুন</button>
 </div>
 
 <div class="panel">
 <h2>৪. তৈরি হওয়া অডিও</h2>
-<div id="status">এখনো অডিও তৈরি হয়নি।</div>
+<div id="status" class="status">এখনো অডিও তৈরি হয়নি।</div>
 <audio id="player" controls class="hidden" style="width:100%"></audio>
 <a id="download" class="hidden" href="/api/download">MP3 ডাউনলোড করুন</a>
 </div>
+
 </main>
 
 <script>
@@ -66,18 +76,29 @@ const defaults=[
 {name:"বন্ধু",id:""}
 ];
 
-let voices;
+let voices=[];
+
 try{
-voices=JSON.parse(localStorage.getItem("mvsa_voices")||"null")||defaults;
-}catch(e){voices=defaults;}
+const saved=JSON.parse(localStorage.getItem("mvsa_voices")||"null");
+voices=Array.isArray(saved)?saved:defaults.map(v=>({...v}));
+}catch(e){
+voices=defaults.map(v=>({...v}));
+}
 
-while(voices.length<4) voices.push({...defaults[voices.length]});
+while(voices.length<4){
+voices.push({...defaults[voices.length]});
+}
+
 voices=voices.slice(0,4);
-voices[3].name="বন্ধু";
-
-let dialogues=[];
 
 const canonicalNames=["ইয়ামিন","ফয়সাল","শারমিন","বন্ধু"];
+
+const aliases={
+"ইয়ামিন":["ইয়ামিন","ইয়ামিন","ইয়ামীন","ইয়ামীন","ইমিন","yamin","yameen"],
+"ফয়সাল":["ফয়সাল","ফয়সাল","ফয়সল","ফয়সাল মামা","ফয়সাল মামা","faisal","foysal"],
+"শারমিন":["শারমিন","শর্মিন","সারমিন","sharmin"],
+"বন্ধু":["বন্ধু","বর্ণনাকারী","কথক","narrator"]
+};
 
 const emotions=[
 ["normal","স্বাভাবিক"],
@@ -96,42 +117,81 @@ const emotions=[
 ["emotional","আবেগপূর্ণ"]
 ];
 
-function safe(s){
-return String(s||"").replace(/[&<>"']/g,c=>({
-"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"
-}[c]));
-}
+let dialogues=[];
 
 function normalizeName(name){
-return String(name||"").normalize("NFC")
+return String(name||"")
+.normalize("NFC")
 .replace(/[\u200B-\u200D\uFEFF]/g,"")
-.trim().replace(/\s+/g," ");
+.trim()
+.toLowerCase()
+.replace(/\s+/g," ");
+}
+
+function fixSpeaker(name){
+const normalized=normalizeName(name);
+
+for(const canonical in aliases){
+if(aliases[canonical].some(a=>normalizeName(a)===normalized)){
+return canonical;
+}
+}
+
+return null;
+}
+
+function safe(s){
+return String(s||"").replace(/[&<>"']/g,c=>({
+"&":"&amp;",
+"<":"&lt;",
+">":"&gt;",
+'"':"&quot;",
+"'":"&#39;"
+}[c]));
 }
 
 function renderSlots(){
 document.getElementById("slots").innerHTML=voices.map((v,i)=>`
 <div class="voice">
-<input id="name${i}" value="${safe(i===3?"বন্ধু":v.name)}"
-placeholder="চরিত্রের নাম" ${i===3?"readonly":""}>
-<input id="id${i}" value="${safe(v.id)}"
-placeholder="Fish Audio Voice ID">
-</div>`).join("");
+<input id="name${i}"
+value="${safe(canonicalNames[i])}"
+readonly>
+<input id="id${i}"
+value="${safe(v.id)}"
+placeholder="${canonicalNames[i]} Voice ID">
+</div>
+`).join("");
 }
 
 function saveVoices(){
 voices=voices.map((v,i)=>({
-name:i===3?"বন্ধু":normalizeName(document.getElementById("name"+i).value),
+name:canonicalNames[i],
 id:document.getElementById("id"+i).value.trim()
 }));
-voices[3].name="বন্ধু";
+
+try{
 localStorage.setItem("mvsa_voices",JSON.stringify(voices));
 document.getElementById("saveStatus").textContent="চারটি কণ্ঠ সংরক্ষণ হয়েছে।";
+return true;
+}catch(e){
+document.getElementById("saveStatus").textContent="কণ্ঠ সংরক্ষণ করা যায়নি।";
+return false;
+}
 }
 
 async function parseStory(){
-saveVoices();
+if(!saveVoices())return;
+
 const story=document.getElementById("story").value;
-if(!story.trim()){alert("আগে গল্প লিখুন।");return;}
+
+if(!story.trim()){
+alert("আগে গল্প লিখুন।");
+return;
+}
+
+const btn=document.getElementById("parseBtn");
+btn.disabled=true;
+btn.textContent="গল্প সাজানো হচ্ছে...";
 
 try{
 const response=await fetch("/api/parse",{
@@ -139,13 +199,26 @@ method:"POST",
 headers:{"Content-Type":"application/json"},
 body:JSON.stringify({story})
 });
-const data=await response.json();
-if(!response.ok) throw Error(data.detail||"গল্প পড়া যায়নি");
 
-dialogues=data.dialogues;
+const data=await response.json();
+
+if(!response.ok)throw Error(data.detail||"গল্প পড়া যায়নি।");
+
+dialogues=data.dialogues||[];
+
+if(!dialogues.length)throw Error("কোনো সংলাপ পাওয়া যায়নি।");
+
 renderDialogues();
 document.getElementById("dialoguePanel").classList.remove("hidden");
-}catch(e){alert(e.message);}
+
+document.getElementById("status").textContent="সংলাপ সাজানো সম্পন্ন হয়েছে।";
+
+}catch(e){
+alert(e.message);
+}finally{
+btn.disabled=false;
+btn.textContent="গল্পের সংলাপ সাজাও";
+}
 }
 
 function renderDialogues(){
@@ -153,53 +226,78 @@ document.getElementById("dialogues").innerHTML=dialogues.map((d,i)=>`
 <div class="line">
 <strong>${safe(d.speaker)}</strong>
 <p>${safe(d.text)}</p>
-<select onchange="dialogues[${i}].emotion=this.value">
+
+<select onchange="changeEmotion(${i},this.value)">
 ${emotions.map(([value,label])=>
 `<option value="${value}" ${d.emotion===value?"selected":""}>${label}</option>`
 ).join("")}
 </select>
-</div>`).join("");
+</div>
+`).join("");
+}
+
+function changeEmotion(index,value){
+dialogues[index].emotion=value;
 }
 
 async function generateAudio(){
-saveVoices();
+if(!saveVoices())return;
 
-/* প্রতিটি ঘরের Voice ID নির্দিষ্ট চরিত্রের নামে পাঠানো হবে */
+if(!dialogues.length){
+alert("আগে গল্পের সংলাপ সাজান।");
+return;
+}
+
 const map={};
 
 voices.forEach((v,i)=>{
-const id=String(v.id||"").trim();
-const name=canonicalNames[i];
-
-if(id){
-map[name]={voice_id:id};
-}
+map[canonicalNames[i]]={
+voice_id:String(v.id||"").trim()
+};
 });
 
-const fixedDialogues=dialogues.map(d=>({
-...d,
-speaker:normalizeName(d.speaker)
-}));
+for(const d of dialogues){
+const speaker=fixSpeaker(d.speaker);
 
-for(const d of fixedDialogues){
-if(!map[d.speaker]){
+if(!speaker){
 document.getElementById("status").textContent=
-d.speaker+" চরিত্রের Voice ID দেওয়া হয়নি।";
+"অচেনা চরিত্র: "+d.speaker;
 return;
 }
+
+if(!map[speaker]||!map[speaker].voice_id){
+document.getElementById("status").textContent=
+speaker+" চরিত্রের Voice ID দেওয়া হয়নি।";
+return;
 }
 
-document.getElementById("status").textContent="অডিও তৈরি হচ্ছে...";
+d.speaker=speaker;
+}
+
+const btn=document.getElementById("generateBtn");
+btn.disabled=true;
+btn.textContent="অডিও তৈরি হচ্ছে...";
+
+document.getElementById("status").textContent=
+"অডিও তৈরি হচ্ছে। অনুগ্রহ করে অপেক্ষা করুন...";
+
+document.getElementById("download").classList.add("hidden");
 
 try{
 const response=await fetch("/api/generate",{
 method:"POST",
 headers:{"Content-Type":"application/json"},
-body:JSON.stringify({dialogues:fixedDialogues,voices:map})
+body:JSON.stringify({
+dialogues:dialogues,
+voices:map
+})
 });
 
 const data=await response.json();
-if(!response.ok) throw Error(data.detail||"অডিও তৈরি করা যায়নি");
+
+if(!response.ok){
+throw Error(data.detail||"অডিও তৈরি করা যায়নি।");
+}
 
 document.getElementById("status").textContent=
 "সম্পন্ন! "+data.dialogue_count+"টি সংলাপ যুক্ত হয়েছে।";
@@ -207,14 +305,22 @@ document.getElementById("status").textContent=
 const player=document.getElementById("player");
 player.src=data.audio_url+"?t="+Date.now();
 player.classList.remove("hidden");
-document.getElementById("download").classList.remove("hidden");
+
+const download=document.getElementById("download");
+download.href=data.audio_url;
+download.classList.remove("hidden");
 
 }catch(e){
-document.getElementById("status").textContent="সমস্যা: "+e.message;
+document.getElementById("status").textContent=
+"সমস্যা: "+e.message;
+}finally{
+btn.disabled=false;
+btn.textContent="সম্পূর্ণ গল্পের অডিও তৈরি করুন";
 }
 }
 
 renderSlots();
 </script>
+
 </body>
 </html>
