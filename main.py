@@ -1,4 +1,6 @@
-import os, re, io
+import os
+import re
+import io
 from pathlib import Path
 
 import requests
@@ -28,7 +30,51 @@ class GenerateRequest(BaseModel):
     model: str = "s2.1-pro-free"
 
 
-def emotion_tag(emotion: str) -> str:
+def normalize_name(name):
+    return re.sub(
+        r"\s+", " ",
+        str(name or "").replace("\u200b", "").strip()
+    )
+
+
+def fix_speaker(name):
+    name = normalize_name(name)
+
+    if name in ["ইয়ামিন", "ইয়ামিন", "Yamin", "YAMIN"]:
+        return "ইয়ামিন"
+
+    if name in ["ফয়সাল", "ফয়সাল", "ফয়সাল মামা", "ফয়সাল মামা", "Faisal"]:
+        return "ফয়সাল"
+
+    if name in ["শারমিন", "Sharmin"]:
+        return "শারমিন"
+
+    return "বন্ধু"
+
+
+def detect_emotion(text):
+    t = normalize_name(text)
+
+    rules = [
+        ("laughing", ["হা হা", "হাহা", "হিহি", "খিলখিল", "হেসে উঠ"]),
+        ("crying", ["কাঁদতে", "কান্না", "চোখের পানি", "কেঁদে", "হাউমাউ"]),
+        ("scared", ["ভয়", "ভয়", "বাঁচাও", "ভূত", "আতঙ্ক", "পালাও"]),
+        ("angry", ["রাগ", "চুপ কর", "মারব", "ধমক", "বদমাশ", "বেয়াদব"]),
+        ("sad", ["কষ্ট", "দুঃখ", "মন খারাপ", "একা", "হারিয়ে", "হারিয়ে", "আফসোস"]),
+        ("worried", ["চিন্তা", "কী হবে", "কি হবে", "বিপদ", "সমস্যা"]),
+        ("surprised", ["একি", "এ কী", "সত্যি", "বিশ্বাস হচ্ছে না", "অবাক", "কী বললে"]),
+        ("excited", ["দারুণ", "অসাধারণ", "তাড়াতাড়ি", "তাড়াতাড়ি", "চলো চলো"]),
+        ("happy", ["খুশি", "আনন্দ", "ভালো লাগছে", "ভাল লাগছে", "জিতে গেছি", "ধন্যবাদ", "বাহ"]),
+    ]
+
+    for emotion, words in rules:
+        if any(word in t for word in words):
+            return emotion
+
+    return "normal"
+
+
+def emotion_tag(emotion):
     tags = {
         "normal": "",
         "angry": "[angry] ",
@@ -36,10 +82,14 @@ def emotion_tag(emotion: str) -> str:
         "crying": "[crying] ",
         "happy": "[happy] ",
         "excited": "[excited] ",
-        "whisper": "[whisper] ",
+        "whisper": "[whispering] ",
         "shout": "[shouting] ",
         "soft": "[softly] ",
         "emotional": "[emotional] ",
+        "laughing": "[laughing] ",
+        "scared": "[scared] ",
+        "worried": "[worried] ",
+        "surprised": "[surprised] ",
     }
     return tags.get(emotion, "")
 
@@ -64,13 +114,16 @@ def parse_story(payload: dict):
         if not raw:
             continue
 
-        m = re.match(r"^([^:：]{1,40})[:：]\s*(.+)$", raw)
+        match = re.match(r"^([^:：]{1,40})[:：]\s*(.+)$", raw)
 
-        if m:
+        if match:
+            speaker = fix_speaker(match.group(1))
+            text = match.group(2).strip()
+
             lines.append({
-                "speaker": m.group(1).strip(),
-                "text": m.group(2).strip(),
-                "emotion": "normal"
+                "speaker": speaker,
+                "text": text,
+                "emotion": detect_emotion(text)
             })
 
     if not lines:
@@ -79,11 +132,9 @@ def parse_story(payload: dict):
             "প্রতিটি সংলাপের শুরুতে চরিত্রের নাম ও কোলন দিন।"
         )
 
-    speakers = list(dict.fromkeys(x["speaker"] for x in lines))
-
     return {
         "dialogues": lines,
-        "speakers": speakers
+        "speakers": list(dict.fromkeys(x["speaker"] for x in lines))
     }
 
 
@@ -92,26 +143,25 @@ def generate(req: GenerateRequest):
     api_key = os.getenv("FISH_API_KEY")
 
     if not api_key:
-        raise HTTPException(
-            500,
-            "সার্ভারে FISH_API_KEY সেট করা নেই।"
-        )
+        raise HTTPException(500, "সার্ভারে FISH_API_KEY সেট করা নেই।")
 
     if not req.dialogues:
         raise HTTPException(400, "কোনো সংলাপ পাওয়া যায়নি।")
 
     clips = []
 
-    for idx, d in enumerate(req.dialogues, start=1):
-        voice = req.voices.get(d.speaker)
+    for idx, dialogue in enumerate(req.dialogues, start=1):
+        speaker = fix_speaker(dialogue.speaker)
+        voice = req.voices.get(speaker)
 
         if not voice or not voice.get("voice_id"):
             raise HTTPException(
                 400,
-                f"{d.speaker} চরিত্রের Voice ID সেট করা নেই।"
+                f"{speaker} চরিত্রের Voice ID সেট করা নেই।"
             )
 
-        text = emotion_tag(d.emotion) + d.text
+        emotion = dialogue.emotion or "normal"
+        text = emotion_tag(emotion) + dialogue.text.strip()
 
         try:
             response = requests.post(
@@ -119,7 +169,7 @@ def generate(req: GenerateRequest):
                 headers={
                     "Authorization": f"Bearer {api_key}",
                     "Content-Type": "application/json",
-                    "model": "s2.1-pro-free",
+                    "model": req.model or "s2.1-pro-free",
                 },
                 json={
                     "text": text,
