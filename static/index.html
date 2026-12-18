@@ -1,3 +1,4 @@
+
 <!DOCTYPE html>
 <html lang="bn">
 <head>
@@ -25,42 +26,18 @@ button{background:#155eef;color:white;border:0;font-weight:bold}
 <body>
 <main>
 <h1>🎙️ Multi Voice Story AI</h1>
-<p>পুরো গল্প লিখুন। চরিত্র অনুযায়ী আলাদা কণ্ঠে অডিও তৈরি করুন।</p>
+<p>চারটি চরিত্রের Voice ID ব্যবহার করে পুরো গল্পের অডিও তৈরি করুন।</p>
 
 <div class="panel">
-<h2>১. চরিত্রের কণ্ঠ তৈরি করুন</h2>
-<p>প্রথমে চরিত্রের নাম লিখুন। তারপর সেই কণ্ঠের অডিও আপলোড করুন।</p>
+<h2>১. চরিত্রের Voice ID</h2>
+<p>প্রতিটি চরিত্রের নাম এবং আগে থেকে তৈরি Fish Audio Voice ID লিখুন।</p>
 <div id="slots"></div>
-</div>
-
-<div class="panel">
-<h2>২. নতুন কণ্ঠ ক্লোন করুন</h2>
-
-<label>যে চরিত্রের জন্য কণ্ঠ তৈরি করবেন</label>
-<select id="cloneCharacter">
-<option value="0">ইয়ামিন</option>
-<option value="1">ফয়সাল</option>
-<option value="2">শারমিন</option>
-<option value="3">চতুর্থ চরিত্র</option>
-</select>
-
-<label>কণ্ঠের নাম</label>
-<input id="cloneTitle" placeholder="যেমন: Yamin Voice">
-
-<label>কণ্ঠের অডিও ফাইল নির্বাচন করুন</label>
-<input id="cloneAudio" type="file" accept="audio/*">
-
-<button onclick="cloneVoice()">নতুন কণ্ঠ তৈরি করুন</button>
-<div id="cloneStatus"></div>
-</div>
-
-<div class="panel">
-<h2>৩. কণ্ঠ সংরক্ষণ</h2>
 <button class="secondary" onclick="saveVoices()">কণ্ঠ সংরক্ষণ করুন</button>
+<div id="saveStatus"></div>
 </div>
 
 <div class="panel">
-<h2>৪. পুরো গল্প লিখুন</h2>
+<h2>২. পুরো গল্প লিখুন</h2>
 <textarea id="story" placeholder="ইয়ামিন: মামা, তুমি কোথায় যাচ্ছো?
 ফয়সাল: বাজারে যাচ্ছি।
 শারমিন: তোমরা কী করছো?"></textarea>
@@ -68,13 +45,13 @@ button{background:#155eef;color:white;border:0;font-weight:bold}
 </div>
 
 <div class="panel hidden" id="dialoguePanel">
-<h2>৫. সংলাপ ও আবেগ</h2>
+<h2>৩. সংলাপ ও আবেগ</h2>
 <div id="dialogues"></div>
 <button onclick="generateAudio()">সম্পূর্ণ গল্পের অডিও তৈরি করুন</button>
 </div>
 
 <div class="panel">
-<h2>৬. তৈরি হওয়া অডিও</h2>
+<h2>৪. তৈরি হওয়া অডিও</h2>
 <div id="status">এখনো অডিও তৈরি হয়নি।</div>
 <audio id="player" controls class="hidden" style="width:100%"></audio>
 <a id="download" class="hidden" href="/api/download">MP3 ডাউনলোড করুন</a>
@@ -111,69 +88,25 @@ voices=voices.map((v,i)=>({
 name:document.getElementById("name"+i).value.trim(),
 id:document.getElementById("id"+i).value.trim()
 }));
+
 localStorage.setItem("mvsa_voices",JSON.stringify(voices));
-alert("কণ্ঠ সংরক্ষণ হয়েছে।");
-}
-
-async function cloneVoice(){
-saveVoices();
-
-const index=Number(document.getElementById("cloneCharacter").value);
-const title=document.getElementById("cloneTitle").value.trim();
-const file=document.getElementById("cloneAudio").files[0];
-const status=document.getElementById("cloneStatus");
-
-if(!title){
-alert("কণ্ঠের নাম লিখুন।");
-return;
-}
-if(!file){
-alert("অডিও ফাইল নির্বাচন করুন।");
-return;
-}
-
-if(file.size>20*1024*1024){
-alert("২০ MB-এর ছোট অডিও ফাইল দিন।");
-return;
-}
-
-const form=new FormData();
-form.append("title",title);
-form.append("audio",file);
-
-status.textContent="কণ্ঠ তৈরি হচ্ছে। একটু অপেক্ষা করুন...";
-
-try{
-const response=await fetch("/api/clone",{
-method:"POST",
-body:form
-});
-
-const data=await response.json();
-
-if(!response.ok){
-throw Error(data.detail||"কণ্ঠ তৈরি করা যায়নি।");
-}
-
-voices[index].id=data.voice_id;
-localStorage.setItem("mvsa_voices",JSON.stringify(voices));
-renderSlots();
-
-status.textContent="কণ্ঠ তৈরি হয়েছে! Voice ID সংরক্ষণ করা হয়েছে।";
-
-}catch(e){
-status.textContent="সমস্যা: "+e.message;
-}
+document.getElementById("saveStatus").textContent="চারটি কণ্ঠ সংরক্ষণ হয়েছে।";
 }
 
 async function parseStory(){
 saveVoices();
 
+const story=document.getElementById("story").value;
+if(!story.trim()){
+alert("আগে গল্প লিখুন।");
+return;
+}
+
 try{
 const response=await fetch("/api/parse",{
 method:"POST",
 headers:{"Content-Type":"application/json"},
-body:JSON.stringify({story:document.getElementById("story").value})
+body:JSON.stringify({story})
 });
 
 const data=await response.json();
@@ -213,8 +146,16 @@ saveVoices();
 
 const map={};
 voices.forEach(v=>{
-if(v.name)map[v.name]={voice_id:v.id};
+if(v.name && v.id)map[v.name]={voice_id:v.id};
 });
+
+for(const d of dialogues){
+if(!map[d.speaker]){
+document.getElementById("status").textContent=
+d.speaker+" চরিত্রের Voice ID দেওয়া হয়নি।";
+return;
+}
+}
 
 document.getElementById("status").textContent="অডিও তৈরি হচ্ছে...";
 
@@ -237,7 +178,7 @@ player.classList.remove("hidden");
 document.getElementById("download").classList.remove("hidden");
 
 }catch(e){
-document.getElementById("status").textContent=e.message;
+document.getElementById("status").textContent="সমস্যা: "+e.message;
 }
 }
 
