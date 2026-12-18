@@ -1,7 +1,9 @@
+
 import os, re, io
 from pathlib import Path
+
 import requests
-from fastapi import FastAPI, HTTPException, UploadFile, File, Form
+from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
@@ -48,81 +50,6 @@ def home():
     return (APP_DIR / "static" / "index.html").read_text(encoding="utf-8")
 
 
-@app.post("/api/clone")
-async def clone_voice(
-    audio: UploadFile = File(...),
-    title: str = Form(...)
-):
-    api_key = os.getenv("FISH_API_KEY")
-    if not api_key:
-        raise HTTPException(500, "সার্ভারে Fish Audio API Key সেট করা নেই।")
-
-    if not title.strip():
-        raise HTTPException(400, "কণ্ঠের নাম লিখুন।")
-
-    if not audio.filename:
-        raise HTTPException(400, "অডিও ফাইল নির্বাচন করুন।")
-
-    content = await audio.read()
-
-    if not content:
-        raise HTTPException(400, "অডিও ফাইলটি খালি।")
-
-    if len(content) > 20 * 1024 * 1024:
-        raise HTTPException(400, "অডিও ফাইল ২০ MB-এর মধ্যে হতে হবে।")
-
-    try:
-        response = requests.post(
-            "https://api.fish.audio/model",
-            headers={
-                "Authorization": f"Bearer {api_key}"
-            },
-            data={
-                "type": "tts",
-                "title": title.strip(),
-                "train_mode": "fast",
-                "visibility": "private"
-            },
-            files={
-                "voices": (
-                    audio.filename,
-                    content,
-                    audio.content_type or "application/octet-stream"
-                )
-            },
-            timeout=300
-        )
-
-        if response.status_code not in (200, 201):
-            raise HTTPException(
-                502,
-                "Fish Audio ত্রুটি: " + response.text[:500]
-            )
-
-        result = response.json()
-        voice_id = result.get("_id") or result.get("id")
-
-        if not voice_id:
-            raise HTTPException(
-                502,
-                "Voice ID পাওয়া যায়নি। Fish Audio-এর উত্তর: "
-                + str(result)[:500]
-            )
-
-        return {
-            "success": True,
-            "voice_id": voice_id,
-            "title": title.strip(),
-            "state": result.get("state", "created"),
-            "message": "ভয়েস তৈরি হয়েছে।"
-        }
-
-    except HTTPException:
-        raise
-    except Exception as e:
-        raise HTTPException(502, f"ভয়েস তৈরি করা যায়নি: {str(e)}")
-
-
 @app.post("/api/parse")
 def parse_story(payload: dict):
     story = payload.get("story", "")
@@ -166,7 +93,10 @@ def generate(req: GenerateRequest):
     api_key = os.getenv("FISH_API_KEY")
 
     if not api_key:
-        raise HTTPException(500, "সার্ভারে FISH_API_KEY সেট করা নেই।")
+        raise HTTPException(
+            500,
+            "সার্ভারে FISH_API_KEY সেট করা নেই।"
+        )
 
     if not req.dialogues:
         raise HTTPException(400, "কোনো সংলাপ পাওয়া যায়নি।")
@@ -250,4 +180,4 @@ def download():
         path,
         media_type="audio/mpeg",
         filename="multi_voice_story.mp3"
-                           )
+    )
