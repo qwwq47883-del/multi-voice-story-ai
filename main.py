@@ -1,4 +1,3 @@
-
 import os
 import re
 import io
@@ -65,76 +64,6 @@ for canonical, names in ALIASES.items():
 
 def fix_speaker(name):
     return ALIAS_MAP.get(normalize_name(name))
-
-
-# প্রতিটি চরিত্রের কথা বলার আলাদা ধরন
-def speaker_direction(speaker):
-
-    directions = {
-        "ইয়ামিন": (
-            "[lively, playful, expressive young character, "
-            "natural conversational Bengali delivery] "
-        ),
-
-        "ফয়সাল": (
-            "[expressive adult male character, humorous, "
-            "animated natural conversational delivery] "
-        ),
-
-        "শারমিন": (
-            "[warm, natural, expressive conversational "
-            "female delivery] "
-        ),
-
-        "বন্ধু": (
-            "[expressive Bengali storyteller, engaging narration, "
-            "natural pacing and pauses] "
-        )
-    }
-
-    return directions.get(
-        speaker,
-        "[natural conversational delivery] "
-    )
-
-
-# আবেগ অনুযায়ী অভিনয়ের নির্দেশনা
-def emotion_tag(emotion):
-
-    tags = {
-        "normal": "[natural and relaxed delivery] ",
-
-        "happy": "[happy, cheerful and smiling voice] ",
-
-        "sad": "[sad, gentle and emotional voice] ",
-
-        "crying": "[crying, emotional and trembling voice] ",
-
-        "laughing": "[laughing naturally with amusement] ",
-
-        "angry": "[angry, frustrated and forceful voice] ",
-
-        "scared": "[frightened, nervous and shaky voice] ",
-
-        "worried": "[worried, concerned and hesitant voice] ",
-
-        "surprised": "[surprised, expressive reaction] ",
-
-        "excited": "[excited, energetic and enthusiastic voice] ",
-
-        "whisper": "[whispering softly and quietly] ",
-
-        "shout": "[shouting loudly with strong emotion] ",
-
-        "soft": "[speaking gently and softly] ",
-
-        "emotional": "[deeply emotional and expressive voice] "
-    }
-
-    return tags.get(
-        normalize_name(emotion),
-        "[natural conversational delivery] "
-    )
 
 
 def detect_emotion(text):
@@ -260,14 +189,9 @@ def generate(req: GenerateRequest):
         if not original_text:
             continue
 
-        emotion = dialogue.emotion or "normal"
-
-        # চরিত্রের ধরন + আবেগ + আসল বাংলা সংলাপ
-        final_text = (
-            speaker_direction(speaker)
-            + emotion_tag(emotion)
-            + original_text
-        )
+        # কোনো ইংরেজি নির্দেশনা বা অতিরিক্ত ট্যাগ নয়।
+        # আসল বাংলা সংলাপ সরাসরি পাঠানো হবে।
+        final_text = original_text
 
         try:
 
