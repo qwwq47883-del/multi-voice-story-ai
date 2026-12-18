@@ -1,4 +1,3 @@
-
 import os, re, io
 from pathlib import Path
 
@@ -26,7 +25,7 @@ class Dialogue(BaseModel):
 class GenerateRequest(BaseModel):
     dialogues: list[Dialogue]
     voices: dict[str, dict]
-    model: str = "s3-pro"
+    model: str = "s2.1-pro-free"
 
 
 def emotion_tag(emotion: str) -> str:
@@ -120,7 +119,7 @@ def generate(req: GenerateRequest):
                 headers={
                     "Authorization": f"Bearer {api_key}",
                     "Content-Type": "application/json",
-                    "model": req.model,
+                    "model": "s2.1-pro-free",
                 },
                 json={
                     "text": text,
