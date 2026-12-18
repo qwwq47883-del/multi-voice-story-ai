@@ -1,6 +1,8 @@
+
 import os
 import re
 import io
+import time
 import unicodedata
 from pathlib import Path
 
@@ -28,7 +30,7 @@ class Dialogue(BaseModel):
 class GenerateRequest(BaseModel):
     dialogues: list[Dialogue]
     voices: dict[str, dict]
-    model: str = "s2.1-pro-free"
+    model: str = "s3-pro-free"
 
 
 def normalize_name(name):
@@ -66,11 +68,36 @@ def fix_speaker(name):
     return ALIAS_MAP.get(normalize_name(name))
 
 
+# ১৪টি আবেগের নির্দেশনা
+EMOTION_TAGS = {
+    "normal": "",
+    "happy": "[speak happily] ",
+    "sad": "[sad] ",
+    "crying": "[crying] ",
+    "laughing": "[laughing] ",
+    "angry": "[angry] ",
+    "scared": "[speak fearfully] ",
+    "worried": "[speak worriedly] ",
+    "surprised": "[speak with surprise] ",
+    "excited": "[excited] ",
+    "whisper": "[whisper] ",
+    "shout": "[shout] ",
+    "soft": "[speak softly] ",
+    "emotional": "[speak emotionally] "
+}
+
+
+def prepare_text(text, emotion):
+    emotion = normalize_name(emotion)
+    tag = EMOTION_TAGS.get(emotion, "")
+    return tag + text.strip()
+
+
 def detect_emotion(text):
     t = normalize_name(text)
 
     rules = [
-        ("laughing", ["হা হা", "হাহা", "হিহি", "খিলখিল", "হেসে উঠ"]),
+        ("laughing", ["হা হা", "হাহা", "হিহি", "খিলখিল"]),
         ("crying", ["কাঁদতে", "কান্না", "চোখের পানি", "কেঁদে", "হাউমাউ"]),
         ("scared", ["ভয়", "ভয়", "বাঁচাও", "ভূত", "আতঙ্ক", "পালাও"]),
         ("angry", ["রাগ", "চুপ কর", "মারব", "ধমক", "বদমাশ", "বেয়াদব"]),
@@ -163,6 +190,8 @@ def generate(req: GenerateRequest):
 
     clips = []
 
+    session = requests.Session()
+
     for idx, dialogue in enumerate(req.dialogues, start=1):
 
         speaker = fix_speaker(dialogue.speaker)
@@ -189,38 +218,63 @@ def generate(req: GenerateRequest):
         if not original_text:
             continue
 
-        # কোনো ইংরেজি নির্দেশনা বা অতিরিক্ত ট্যাগ নয়।
-        # আসল বাংলা সংলাপ সরাসরি পাঠানো হবে।
-        final_text = original_text
+        final_text = prepare_text(
+            original_text,
+            dialogue.emotion
+        )
 
-        try:
+        headers = {
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": "application/json",
+            "model": req.model or "s3-pro-free",
+        }
 
-            response = requests.post(
-                "https://api.fish.audio/v1/tts",
+        payload = {
+            "text": final_text,
+            "reference_id": voice["voice_id"].strip(),
+            "format": "mp3",
+        }
 
-                headers={
-                    "Authorization": f"Bearer {api_key}",
-                    "Content-Type": "application/json",
-                    "model": req.model or "s2.1-pro-free",
-                },
+        response = None
 
-                json={
-                    "text": final_text,
-                    "reference_id": voice["voice_id"].strip(),
-                    "format": "mp3",
-                },
+        # সাময়িক সার্ভার সমস্যায় সর্বোচ্চ ৩ বার চেষ্টা
+        for attempt in range(3):
 
-                timeout=180
-            )
-
-            if response.status_code != 200:
-
-                raise HTTPException(
-                    502,
-                    f"Fish Audio ত্রুটি (সংলাপ {idx}): "
-                    + response.text[:500]
+            try:
+                response = session.post(
+                    "https://api.fish.audio/v1/tts",
+                    headers=headers,
+                    json=payload,
+                    timeout=180
                 )
 
+                if response.status_code == 200:
+                    break
+
+                if response.status_code not in [502, 503, 504]:
+                    raise HTTPException(
+                        502,
+                        f"Fish Audio ত্রুটি (সংলাপ {idx}): "
+                        + response.text[:500]
+                    )
+
+            except requests.RequestException as e:
+                if attempt == 2:
+                    raise HTTPException(
+                        502,
+                        f"সংলাপ {idx} তৈরি করা যায়নি: {str(e)}"
+                    )
+
+            if attempt < 2:
+                time.sleep(2)
+
+        if response is None or response.status_code != 200:
+            raise HTTPException(
+                502,
+                f"Fish Audio সংলাপ {idx} তৈরি করতে পারেনি।"
+            )
+
+        try:
             clip = AudioSegment.from_file(
                 io.BytesIO(response.content),
                 format="mp3"
@@ -228,14 +282,10 @@ def generate(req: GenerateRequest):
 
             clips.append(clip)
 
-        except HTTPException:
-            raise
-
         except Exception as e:
-
             raise HTTPException(
                 502,
-                f"সংলাপ {idx} তৈরি করা যায়নি: {str(e)}"
+                f"সংলাপ {idx}-এর অডিও পড়া যায়নি: {str(e)}"
             )
 
     if not clips:
