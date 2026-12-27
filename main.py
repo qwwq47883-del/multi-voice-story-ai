@@ -68,7 +68,6 @@ def fix_speaker(name):
     return ALIAS_MAP.get(normalize_name(name))
 
 
-# ১৪টি আবেগের নির্দেশনা
 EMOTION_TAGS = {
     "normal": "",
     "happy": "[speak happily] ",
@@ -124,7 +123,6 @@ def home():
 
 @app.post("/api/parse")
 def parse_story(payload: dict):
-
     story = payload.get("story", "")
 
     if not story.strip():
@@ -133,7 +131,6 @@ def parse_story(payload: dict):
     lines = []
 
     for raw in story.splitlines():
-
         raw = raw.strip()
 
         if not raw:
@@ -142,7 +139,6 @@ def parse_story(payload: dict):
         match = re.match(r"^([^:：]{1,40})[:：]\s*(.+)$", raw)
 
         if match:
-
             original_speaker = match.group(1).strip()
             speaker = fix_speaker(original_speaker)
 
@@ -176,6 +172,7 @@ def parse_story(payload: dict):
 
 @app.post("/api/generate")
 def generate(req: GenerateRequest):
+    total_started = time.perf_counter()
 
     api_key = os.getenv("FISH_API_KEY")
 
@@ -189,11 +186,14 @@ def generate(req: GenerateRequest):
         raise HTTPException(400, "কোনো সংলাপ পাওয়া যায়নি।")
 
     clips = []
-
     session = requests.Session()
 
-    for idx, dialogue in enumerate(req.dialogues, start=1):
+    print(
+        f"[TTS] Generation started; dialogues={len(req.dialogues)}; model={req.model}",
+        flush=True
+    )
 
+    for idx, dialogue in enumerate(req.dialogues, start=1):
         speaker = fix_speaker(dialogue.speaker)
 
         if speaker is None:
@@ -207,7 +207,6 @@ def generate(req: GenerateRequest):
         if not voice or not str(
             voice.get("voice_id", "")
         ).strip():
-
             raise HTTPException(
                 400,
                 f"{speaker} চরিত্রের Voice ID সেট করা নেই।"
@@ -237,15 +236,27 @@ def generate(req: GenerateRequest):
 
         response = None
 
-        # সাময়িক সার্ভার সমস্যায় সর্বোচ্চ ৩ বার চেষ্টা
         for attempt in range(3):
-
             try:
+                api_started = time.perf_counter()
+
+                print(
+                    f"[TTS] Dialogue {idx} started; chars={len(final_text)}; attempt={attempt + 1}",
+                    flush=True
+                )
+
                 response = session.post(
                     "https://api.fish.audio/v1/tts",
                     headers=headers,
                     json=payload,
                     timeout=180
+                )
+
+                api_elapsed = time.perf_counter() - api_started
+
+                print(
+                    f"[TTS] Dialogue {idx} finished; status={response.status_code}; seconds={api_elapsed:.1f}",
+                    flush=True
                 )
 
                 if response.status_code == 200:
@@ -259,6 +270,11 @@ def generate(req: GenerateRequest):
                     )
 
             except requests.RequestException as e:
+                print(
+                    f"[TTS] Dialogue {idx} request error: {str(e)}",
+                    flush=True
+                )
+
                 if attempt == 2:
                     raise HTTPException(
                         502,
@@ -266,6 +282,10 @@ def generate(req: GenerateRequest):
                     )
 
             if attempt < 2:
+                print(
+                    f"[TTS] Retrying dialogue {idx} after 2 seconds",
+                    flush=True
+                )
                 time.sleep(2)
 
         if response is None or response.status_code != 200:
@@ -274,6 +294,8 @@ def generate(req: GenerateRequest):
                 f"Fish Audio সংলাপ {idx} তৈরি করতে পারেনি।"
             )
 
+        decode_started = time.perf_counter()
+
         try:
             clip = AudioSegment.from_file(
                 io.BytesIO(response.content),
@@ -281,6 +303,11 @@ def generate(req: GenerateRequest):
             )
 
             clips.append(clip)
+
+            print(
+                f"[AUDIO] Dialogue {idx} decoded in {time.perf_counter() - decode_started:.1f}s",
+                flush=True
+            )
 
         except Exception as e:
             raise HTTPException(
@@ -294,23 +321,41 @@ def generate(req: GenerateRequest):
             "তৈরি করার মতো কোনো সংলাপ পাওয়া যায়নি।"
         )
 
+    merge_started = time.perf_counter()
+
     final_audio = AudioSegment.empty()
 
     for i, clip in enumerate(clips):
-
         if i:
-            final_audio += AudioSegment.silent(
-                duration=350
-            )
+            final_audio += AudioSegment.silent(duration=350)
 
         final_audio += clip
 
+    print(
+        f"[AUDIO] Merge completed in {time.perf_counter() - merge_started:.1f}s",
+        flush=True
+    )
+
     out = OUT_DIR / "story_output.mp3"
+
+    export_started = time.perf_counter()
 
     final_audio.export(
         out,
         format="mp3",
         bitrate="192k"
+    )
+
+    print(
+        f"[AUDIO] Export completed in {time.perf_counter() - export_started:.1f}s",
+        flush=True
+    )
+
+    total_elapsed = time.perf_counter() - total_started
+
+    print(
+        f"[TTS] TOTAL generation time: {total_elapsed:.1f}s",
+        flush=True
     )
 
     return {
@@ -321,7 +366,6 @@ def generate(req: GenerateRequest):
 
 @app.get("/api/download")
 def download():
-
     path = OUT_DIR / "story_output.mp3"
 
     if not path.exists():
