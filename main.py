@@ -3,6 +3,8 @@ import os
 import re
 import io
 import time
+import uuid
+import threading
 import unicodedata
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
@@ -20,6 +22,11 @@ OUT_DIR.mkdir(exist_ok=True)
 
 app = FastAPI(title="Multi Voice Story AI")
 app.mount("/static", StaticFiles(directory=APP_DIR / "static"), name="static")
+
+# একই সময়ে একটিই গল্পের কাজ চলবে।
+# প্রতিটি গল্পে সর্বোচ্চ ৩টি TTS অনুরোধ একসঙ্গে চলবে।
+GENERATION_LOCK = threading.Lock()
+LATEST_OUTPUT = None
 
 
 class Dialogue(BaseModel):
@@ -172,7 +179,7 @@ def parse_story(payload: dict):
 
 
 def generate_one_clip(task):
-    idx, dialogue, api_key, model = task
+    idx, dialogue, api_key, model, job_id = task
 
     final_text = prepare_text(
         dialogue["text"],
@@ -198,7 +205,7 @@ def generate_one_clip(task):
             api_started = time.perf_counter()
 
             print(
-                f"[TTS] Dialogue {idx} started; "
+                f"[{job_id}] [TTS] Dialogue {idx} started; "
                 f"chars={len(final_text)}; attempt={attempt + 1}",
                 flush=True
             )
@@ -213,7 +220,7 @@ def generate_one_clip(task):
             api_elapsed = time.perf_counter() - api_started
 
             print(
-                f"[TTS] Dialogue {idx} finished; "
+                f"[{job_id}] [TTS] Dialogue {idx} finished; "
                 f"status={response.status_code}; "
                 f"seconds={api_elapsed:.1f}",
                 flush=True
@@ -230,7 +237,7 @@ def generate_one_clip(task):
 
         except requests.RequestException as e:
             print(
-                f"[TTS] Dialogue {idx} request error: {str(e)}",
+                f"[{job_id}] [TTS] Dialogue {idx} request error: {str(e)}",
                 flush=True
             )
 
@@ -243,7 +250,7 @@ def generate_one_clip(task):
             wait_time = 2 * (attempt + 1)
 
             print(
-                f"[TTS] Retrying dialogue {idx} "
+                f"[{job_id}] [TTS] Retrying dialogue {idx} "
                 f"after {wait_time} seconds",
                 flush=True
             )
@@ -265,7 +272,7 @@ def generate_one_clip(task):
         )
 
         print(
-            f"[AUDIO] Dialogue {idx} decoded in "
+            f"[{job_id}] [AUDIO] Dialogue {idx} decoded in "
             f"{time.perf_counter() - decode_started:.1f}s",
             flush=True
         )
@@ -280,7 +287,10 @@ def generate_one_clip(task):
 
 @app.post("/api/generate")
 def generate(req: GenerateRequest):
+    global LATEST_OUTPUT
+
     total_started = time.perf_counter()
+    job_id = uuid.uuid4().hex[:8]
 
     api_key = os.getenv("FISH_API_KEY")
 
@@ -327,7 +337,8 @@ def generate(req: GenerateRequest):
                 "voice_id": voice["voice_id"].strip()
             },
             api_key,
-            req.model or "s3-pro-free"
+            req.model or "s3-pro-free",
+            job_id
         ))
 
     if not tasks:
@@ -337,23 +348,77 @@ def generate(req: GenerateRequest):
         )
 
     print(
-        f"[TTS] Generation started; "
+        f"[{job_id}] [TTS] Generation started; "
         f"dialogues={len(tasks)}; "
         f"model={req.model}; workers=3",
         flush=True
     )
 
+    # একই সময়ে অন্য গল্পের কাজ চললে এই কাজটি অপেক্ষা করবে।
+    GENERATION_LOCK.acquire()
+
     try:
-        # সর্বোচ্চ ৩টি সংলাপ একসঙ্গে তৈরি হবে।
-        # executor.map ফলাফল মূল ইনপুটের ক্রমেই ফেরত দেয়।
+        # ঠিক ৩টি সংলাপ একসঙ্গে তৈরি হবে।
+        # ফলাফল মূল সংলাপের ক্রমেই পাওয়া যাবে।
         with ThreadPoolExecutor(max_workers=3) as executor:
             clips = list(
                 executor.map(generate_one_clip, tasks)
             )
 
+        if not clips:
+            raise RuntimeError("কোনো অডিও তৈরি হয়নি।")
+
+        merge_started = time.perf_counter()
+
+        final_audio = AudioSegment.empty()
+
+        for i, clip in enumerate(clips):
+            if i:
+                final_audio += AudioSegment.silent(duration=350)
+
+            final_audio += clip
+
+        print(
+            f"[{job_id}] [AUDIO] Merge completed in "
+            f"{time.perf_counter() - merge_started:.1f}s",
+            flush=True
+        )
+
+        # প্রতিটি গল্পের জন্য আলাদা MP3 ফাইল।
+        out = OUT_DIR / f"story_{job_id}.mp3"
+
+        export_started = time.perf_counter()
+
+        final_audio.export(
+            out,
+            format="mp3",
+            bitrate="192k"
+        )
+
+        print(
+            f"[{job_id}] [AUDIO] Export completed in "
+            f"{time.perf_counter() - export_started:.1f}s",
+            flush=True
+        )
+
+        LATEST_OUTPUT = out
+
+        total_elapsed = time.perf_counter() - total_started
+
+        print(
+            f"[{job_id}] [TTS] TOTAL generation time: "
+            f"{total_elapsed:.1f}s",
+            flush=True
+        )
+
+        return {
+            "audio_url": f"/api/download/{job_id}",
+            "dialogue_count": len(clips)
+        }
+
     except Exception as e:
         print(
-            f"[TTS] Generation failed: {str(e)}",
+            f"[{job_id}] [TTS] Generation failed: {str(e)}",
             flush=True
         )
 
@@ -362,70 +427,42 @@ def generate(req: GenerateRequest):
             str(e)
         )
 
-    if not clips:
+    finally:
+        GENERATION_LOCK.release()
+
+
+@app.get("/api/download/{job_id}")
+def download_job(job_id: str):
+    # শুধু নির্দিষ্ট কাজের তৈরি অডিও ডাউনলোড হবে।
+    if not re.fullmatch(r"[a-f0-9]{8}", job_id):
+        raise HTTPException(400, "ভুল অডিও আইডি।")
+
+    path = OUT_DIR / f"story_{job_id}.mp3"
+
+    if not path.exists():
         raise HTTPException(
-            400,
-            "তৈরি করার মতো কোনো অডিও পাওয়া যায়নি।"
+            404,
+            "এই অডিও পাওয়া যায়নি। আবার তৈরি করুন।"
         )
 
-    merge_started = time.perf_counter()
-
-    final_audio = AudioSegment.empty()
-
-    for i, clip in enumerate(clips):
-        if i:
-            final_audio += AudioSegment.silent(duration=350)
-
-        final_audio += clip
-
-    print(
-        f"[AUDIO] Merge completed in "
-        f"{time.perf_counter() - merge_started:.1f}s",
-        flush=True
+    return FileResponse(
+        path,
+        media_type="audio/mpeg",
+        filename="multi_voice_story.mp3"
     )
-
-    out = OUT_DIR / "story_output.mp3"
-
-    export_started = time.perf_counter()
-
-    final_audio.export(
-        out,
-        format="mp3",
-        bitrate="192k"
-    )
-
-    print(
-        f"[AUDIO] Export completed in "
-        f"{time.perf_counter() - export_started:.1f}s",
-        flush=True
-    )
-
-    total_elapsed = time.perf_counter() - total_started
-
-    print(
-        f"[TTS] TOTAL generation time: "
-        f"{total_elapsed:.1f}s",
-        flush=True
-    )
-
-    return {
-        "audio_url": "/api/download",
-        "dialogue_count": len(clips)
-    }
 
 
 @app.get("/api/download")
 def download():
-    path = OUT_DIR / "story_output.mp3"
-
-    if not path.exists():
+    # পুরোনো Download URL-ও চালু রাখা হলো।
+    if LATEST_OUTPUT is None or not LATEST_OUTPUT.exists():
         raise HTTPException(
             404,
             "এখনো অডিও তৈরি হয়নি।"
         )
 
     return FileResponse(
-        path,
+        LATEST_OUTPUT,
         media_type="audio/mpeg",
         filename="multi_voice_story.mp3"
     )
