@@ -22,8 +22,10 @@ button:disabled{opacity:.6}
 .voice{display:grid;grid-template-columns:1fr 2fr;gap:8px}
 .line{padding:12px;border:1px solid #e1e6ef;border-radius:10px;margin:10px 0}
 .hidden{display:none}
-.status{padding:10px;border-radius:8px;background:#f1f5f9;margin-top:10px}
+.status{padding:12px;border-radius:8px;background:#f1f5f9;margin-top:10px;line-height:1.7}
 #download{display:inline-block;margin-top:12px;color:#155eef}
+.wait-time{font-size:20px;font-weight:bold;color:#155eef;margin-top:8px}
+.wait-small{font-size:13px;color:#647084;margin-top:5px}
 @media(max-width:550px){.voice{grid-template-columns:1fr}}
 </style>
 </head>
@@ -62,6 +64,12 @@ button:disabled{opacity:.6}
 <div class="panel">
 <h2>৪. তৈরি হওয়া অডিও</h2>
 <div id="status" class="status">এখনো অডিও তৈরি হয়নি।</div>
+
+<div id="waitInfo" class="hidden">
+<div class="wait-time" id="remainingTime"></div>
+<div class="wait-small" id="elapsedTime"></div>
+</div>
+
 <audio id="player" controls class="hidden" style="width:100%"></audio>
 <a id="download" class="hidden" href="/api/download">MP3 ডাউনলোড করুন</a>
 </div>
@@ -118,6 +126,10 @@ const emotions=[
 ];
 
 let dialogues=[];
+
+let waitTimer=null;
+let generationStart=0;
+let estimatedEnd=0;
 
 function normalizeName(name){
 return String(name||"")
@@ -240,6 +252,56 @@ function changeEmotion(index,value){
 dialogues[index].emotion=value;
 }
 
+// অপেক্ষার সময় দেখানোর ব্যবস্থা
+
+function startWaitTimer(){
+clearInterval(waitTimer);
+
+generationStart=Date.now();
+
+// তিনটি অডিও একসঙ্গে তৈরি হওয়ার পরীক্ষার ভিত্তিতে
+// প্রতি তিনটি সংলাপের জন্য আনুমানিক ২৫ সেকেন্ড ধরা হয়েছে।
+const batches=Math.ceil(dialogues.length/3);
+const estimatedSeconds=Math.max(25,batches*25);
+
+estimatedEnd=generationStart+(estimatedSeconds*1000);
+
+document.getElementById("waitInfo").classList.remove("hidden");
+
+updateWaitDisplay();
+
+waitTimer=setInterval(updateWaitDisplay,1000);
+}
+
+function updateWaitDisplay(){
+const now=Date.now();
+
+const remaining=Math.max(0,Math.ceil((estimatedEnd-now)/1000));
+const elapsed=Math.floor((now-generationStart)/1000);
+
+const minutes=Math.ceil(remaining/60);
+
+if(remaining>0){
+document.getElementById("remainingTime").textContent=
+"⏳ আনুমানিক "+minutes+" মিনিট বাকি";
+}else{
+document.getElementById("remainingTime").textContent=
+"⏳ নির্ধারিত সময় পেরিয়েছে, অডিও তৈরি চলছে...";
+}
+
+const elapsedMin=Math.floor(elapsed/60);
+const elapsedSec=elapsed%60;
+
+document.getElementById("elapsedTime").textContent=
+"অতিবাহিত সময়: "+elapsedMin+" মিনিট "+elapsedSec+" সেকেন্ড";
+}
+
+function stopWaitTimer(){
+clearInterval(waitTimer);
+waitTimer=null;
+document.getElementById("waitInfo").classList.add("hidden");
+}
+
 async function generateAudio(){
 if(!saveVoices())return;
 
@@ -283,6 +345,10 @@ document.getElementById("status").textContent=
 
 document.getElementById("download").classList.add("hidden");
 
+document.getElementById("player").classList.add("hidden");
+
+startWaitTimer();
+
 try{
 const response=await fetch("/api/generate",{
 method:"POST",
@@ -299,6 +365,8 @@ if(!response.ok){
 throw Error(data.detail||"অডিও তৈরি করা যায়নি।");
 }
 
+stopWaitTimer();
+
 document.getElementById("status").textContent=
 "সম্পন্ন! "+data.dialogue_count+"টি সংলাপ যুক্ত হয়েছে।";
 
@@ -311,6 +379,8 @@ download.href=data.audio_url;
 download.classList.remove("hidden");
 
 }catch(e){
+stopWaitTimer();
+
 document.getElementById("status").textContent=
 "সমস্যা: "+e.message;
 }finally{
