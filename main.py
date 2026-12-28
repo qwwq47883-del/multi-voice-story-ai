@@ -5,6 +5,7 @@ import io
 import time
 import unicodedata
 from pathlib import Path
+from concurrent.futures import ThreadPoolExecutor
 
 import requests
 from fastapi import FastAPI, HTTPException
@@ -170,6 +171,113 @@ def parse_story(payload: dict):
     }
 
 
+def generate_one_clip(task):
+    idx, dialogue, api_key, model = task
+
+    final_text = prepare_text(
+        dialogue["text"],
+        dialogue["emotion"]
+    )
+
+    headers = {
+        "Authorization": f"Bearer {api_key}",
+        "Content-Type": "application/json",
+        "model": model,
+    }
+
+    payload = {
+        "text": final_text,
+        "reference_id": dialogue["voice_id"],
+        "format": "mp3",
+    }
+
+    response = None
+
+    for attempt in range(3):
+        try:
+            api_started = time.perf_counter()
+
+            print(
+                f"[TTS] Dialogue {idx} started; "
+                f"chars={len(final_text)}; attempt={attempt + 1}",
+                flush=True
+            )
+
+            response = requests.post(
+                "https://api.fish.audio/v1/tts",
+                headers=headers,
+                json=payload,
+                timeout=180
+            )
+
+            api_elapsed = time.perf_counter() - api_started
+
+            print(
+                f"[TTS] Dialogue {idx} finished; "
+                f"status={response.status_code}; "
+                f"seconds={api_elapsed:.1f}",
+                flush=True
+            )
+
+            if response.status_code == 200:
+                break
+
+            if response.status_code not in [429, 502, 503, 504]:
+                raise RuntimeError(
+                    f"Fish Audio ত্রুটি (সংলাপ {idx}): "
+                    + response.text[:500]
+                )
+
+        except requests.RequestException as e:
+            print(
+                f"[TTS] Dialogue {idx} request error: {str(e)}",
+                flush=True
+            )
+
+            if attempt == 2:
+                raise RuntimeError(
+                    f"সংলাপ {idx} তৈরি করা যায়নি: {str(e)}"
+                )
+
+        if attempt < 2:
+            wait_time = 2 * (attempt + 1)
+
+            print(
+                f"[TTS] Retrying dialogue {idx} "
+                f"after {wait_time} seconds",
+                flush=True
+            )
+
+            time.sleep(wait_time)
+
+    if response is None or response.status_code != 200:
+        raise RuntimeError(
+            f"Fish Audio সংলাপ {idx} তৈরি করতে পারেনি। "
+            f"Status: {response.status_code if response else 'No response'}"
+        )
+
+    decode_started = time.perf_counter()
+
+    try:
+        clip = AudioSegment.from_file(
+            io.BytesIO(response.content),
+            format="mp3"
+        )
+
+        print(
+            f"[AUDIO] Dialogue {idx} decoded in "
+            f"{time.perf_counter() - decode_started:.1f}s",
+            flush=True
+        )
+
+        return clip
+
+    except Exception as e:
+        raise RuntimeError(
+            f"সংলাপ {idx}-এর অডিও পড়া যায়নি: {str(e)}"
+        )
+
+
 @app.post("/api/generate")
 def generate(req: GenerateRequest):
     total_started = time.perf_counter()
@@ -185,13 +293,7 @@ def generate(req: GenerateRequest):
     if not req.dialogues:
         raise HTTPException(400, "কোনো সংলাপ পাওয়া যায়নি।")
 
-    clips = []
-    session = requests.Session()
-
-    print(
-        f"[TTS] Generation started; dialogues={len(req.dialogues)}; model={req.model}",
-        flush=True
-    )
+    tasks = []
 
     for idx, dialogue in enumerate(req.dialogues, start=1):
         speaker = fix_speaker(dialogue.speaker)
@@ -217,108 +319,53 @@ def generate(req: GenerateRequest):
         if not original_text:
             continue
 
-        final_text = prepare_text(
-            original_text,
-            dialogue.emotion
+        tasks.append((
+            idx,
+            {
+                "text": original_text,
+                "emotion": dialogue.emotion,
+                "voice_id": voice["voice_id"].strip()
+            },
+            api_key,
+            req.model or "s3-pro-free"
+        ))
+
+    if not tasks:
+        raise HTTPException(
+            400,
+            "তৈরি করার মতো কোনো সংলাপ পাওয়া যায়নি।"
         )
 
-        headers = {
-            "Authorization": f"Bearer {api_key}",
-            "Content-Type": "application/json",
-            "model": req.model or "s3-pro-free",
-        }
+    print(
+        f"[TTS] Generation started; "
+        f"dialogues={len(tasks)}; "
+        f"model={req.model}; workers=3",
+        flush=True
+    )
 
-        payload = {
-            "text": final_text,
-            "reference_id": voice["voice_id"].strip(),
-            "format": "mp3",
-        }
-
-        response = None
-
-        for attempt in range(3):
-            try:
-                api_started = time.perf_counter()
-
-                print(
-                    f"[TTS] Dialogue {idx} started; chars={len(final_text)}; attempt={attempt + 1}",
-                    flush=True
-                )
-
-                response = session.post(
-                    "https://api.fish.audio/v1/tts",
-                    headers=headers,
-                    json=payload,
-                    timeout=180
-                )
-
-                api_elapsed = time.perf_counter() - api_started
-
-                print(
-                    f"[TTS] Dialogue {idx} finished; status={response.status_code}; seconds={api_elapsed:.1f}",
-                    flush=True
-                )
-
-                if response.status_code == 200:
-                    break
-
-                if response.status_code not in [502, 503, 504]:
-                    raise HTTPException(
-                        502,
-                        f"Fish Audio ত্রুটি (সংলাপ {idx}): "
-                        + response.text[:500]
-                    )
-
-            except requests.RequestException as e:
-                print(
-                    f"[TTS] Dialogue {idx} request error: {str(e)}",
-                    flush=True
-                )
-
-                if attempt == 2:
-                    raise HTTPException(
-                        502,
-                        f"সংলাপ {idx} তৈরি করা যায়নি: {str(e)}"
-                    )
-
-            if attempt < 2:
-                print(
-                    f"[TTS] Retrying dialogue {idx} after 2 seconds",
-                    flush=True
-                )
-                time.sleep(2)
-
-        if response is None or response.status_code != 200:
-            raise HTTPException(
-                502,
-                f"Fish Audio সংলাপ {idx} তৈরি করতে পারেনি।"
+    try:
+        # সর্বোচ্চ ৩টি সংলাপ একসঙ্গে তৈরি হবে।
+        # executor.map ফলাফল মূল ইনপুটের ক্রমেই ফেরত দেয়।
+        with ThreadPoolExecutor(max_workers=3) as executor:
+            clips = list(
+                executor.map(generate_one_clip, tasks)
             )
 
-        decode_started = time.perf_counter()
+    except Exception as e:
+        print(
+            f"[TTS] Generation failed: {str(e)}",
+            flush=True
+        )
 
-        try:
-            clip = AudioSegment.from_file(
-                io.BytesIO(response.content),
-                format="mp3"
-            )
-
-            clips.append(clip)
-
-            print(
-                f"[AUDIO] Dialogue {idx} decoded in {time.perf_counter() - decode_started:.1f}s",
-                flush=True
-            )
-
-        except Exception as e:
-            raise HTTPException(
-                502,
-                f"সংলাপ {idx}-এর অডিও পড়া যায়নি: {str(e)}"
-            )
+        raise HTTPException(
+            502,
+            str(e)
+        )
 
     if not clips:
         raise HTTPException(
             400,
-            "তৈরি করার মতো কোনো সংলাপ পাওয়া যায়নি।"
+            "তৈরি করার মতো কোনো অডিও পাওয়া যায়নি।"
         )
 
     merge_started = time.perf_counter()
@@ -332,7 +379,8 @@ def generate(req: GenerateRequest):
         final_audio += clip
 
     print(
-        f"[AUDIO] Merge completed in {time.perf_counter() - merge_started:.1f}s",
+        f"[AUDIO] Merge completed in "
+        f"{time.perf_counter() - merge_started:.1f}s",
         flush=True
     )
 
@@ -347,14 +395,16 @@ def generate(req: GenerateRequest):
     )
 
     print(
-        f"[AUDIO] Export completed in {time.perf_counter() - export_started:.1f}s",
+        f"[AUDIO] Export completed in "
+        f"{time.perf_counter() - export_started:.1f}s",
         flush=True
     )
 
     total_elapsed = time.perf_counter() - total_started
 
     print(
-        f"[TTS] TOTAL generation time: {total_elapsed:.1f}s",
+        f"[TTS] TOTAL generation time: "
+        f"{total_elapsed:.1f}s",
         flush=True
     )
 
